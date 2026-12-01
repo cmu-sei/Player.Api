@@ -24,8 +24,25 @@ internal static class ViewAdminUsers
     public const string AdminTeamName = "Admin";
 
     /// <summary>
-    /// Adds each user to the view's team with <paramref name="viewAdminRoleId"/>, creating an
-    /// "Admin" team when the view has none. Users who already belong to the view are left alone.
+    /// The distinct ids to add, checked to be Player users. Call it before saving the view so an unknown id
+    /// fails the request without leaving a view behind.
+    /// </summary>
+    public static async Task<List<Guid>> ResolveAsync(PlayerContext db, IEnumerable<Guid> userIds, CancellationToken cancellationToken)
+    {
+        var ids = (userIds ?? []).Distinct().ToList();
+        if (ids.Count == 0)
+            return ids;
+
+        var known = await db.Users.CountAsync(u => ids.Contains(u.Id), cancellationToken);
+        if (known != ids.Count)
+            throw new EntityNotFoundException<User>();
+
+        return ids;
+    }
+
+    /// <summary>
+    /// Adds each user from <see cref="ResolveAsync"/> to the view's team with <paramref name="viewAdminRoleId"/>,
+    /// creating an "Admin" team when the view has none. Users who already belong to the view are left alone.
     /// The view must already be saved.
     /// </summary>
     public static async Task AddAsync(
@@ -33,20 +50,11 @@ internal static class ViewAdminUsers
         IUserClaimsService claimsService,
         Guid viewId,
         Guid viewAdminRoleId,
-        IEnumerable<Guid> userIds,
+        IReadOnlyCollection<Guid> ids,
         CancellationToken cancellationToken)
     {
-        var ids = (userIds ?? []).Where(x => x != Guid.Empty).Distinct().ToList();
         if (ids.Count == 0)
             return;
-
-        var existingUsers = await db.Users
-            .Where(u => ids.Contains(u.Id))
-            .Select(u => u.Id)
-            .ToListAsync(cancellationToken);
-
-        if (existingUsers.Count != ids.Count)
-            throw new EntityNotFoundException<User>();
 
         var alreadyMembers = await db.ViewMemberships
             .Where(m => m.ViewId == viewId && ids.Contains(m.UserId))

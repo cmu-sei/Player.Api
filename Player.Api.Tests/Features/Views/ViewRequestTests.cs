@@ -166,11 +166,37 @@ public class ViewRequestTests(DatabaseFixture fixture, PlayerAppFactory factory)
         Assert.Single(await db.TeamMemberships.Where(x => x.TeamId == team.Id).ToListAsync(Ct));
     }
 
-    [Fact]
-    public async Task Create_reports_an_unknown_admin_user_as_not_found()
+    /// <summary>An unknown id is refused before the view is saved, so the request leaves nothing behind.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_unknown_or_empty_admin_user_is_not_found_and_leaves_no_view_behind(bool empty)
     {
+        var view = TestData.View("Original");
+        await Seed(view);
+        var ghost = empty ? Guid.Empty : Guid.NewGuid();
+
         await AssertProblem(HttpStatusCode.NotFound, await RootClient.PostAsJsonAsync(
-            "api/views", new { name = "Ghost", adminUserIds = new[] { Guid.NewGuid() } }, Ct));
+            "api/views", new { name = "Ghost", adminUserIds = new[] { ghost } }, Ct));
+        await AssertProblem(HttpStatusCode.NotFound, await RootClient.PostAsJsonAsync(
+            $"api/views/{view.Id}/clone", new { adminUserIds = new[] { ghost } }, Ct));
+
+        await using var db = NewContext();
+        Assert.Equal([view.Id], await db.Views.Select(x => x.Id).ToListAsync(Ct));
+    }
+
+    /// <summary>The creator is already on the new Admin team, so naming them too adds nothing; a repeated id is added once.</summary>
+    [Fact]
+    public async Task Create_adds_each_admin_user_once_and_skips_the_creator()
+    {
+        var service = await Actor().SeedAsync();
+
+        var created = await ReadAsync<View>(await RootClient.PostAsJsonAsync(
+            "api/views", new { name = "Dupes", adminUserIds = new[] { Root.Id, service.Id, service.Id } }, Ct));
+
+        await using var db = NewContext();
+        Assert.Equal(2, await db.TeamMemberships.CountAsync(x => x.Team.ViewId == created.Id, Ct));
+        Assert.Equal(1, await db.TeamMemberships.CountAsync(x => x.Team.ViewId == created.Id && x.UserId == service.Id, Ct));
     }
 
     /// <summary>A view creator role setting that names no team role fails view creation with a 500.</summary>

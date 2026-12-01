@@ -98,6 +98,8 @@ public class Clone
             if (refused != null)
                 throw new ConflictException($"Application {refused.GetName()} ({refused.Id}): {ApplicationUrls.InvalidMessage}");
 
+            var adminUserIds = await ViewAdminUsers.ResolveAsync(db, request.AdminUserIds, cancellationToken);
+
             var newView = view.Clone();
             newView.Name = $"Clone of {newView.Name}";
             newView.Status = ViewStatus.Active;
@@ -216,12 +218,12 @@ public class Clone
 
             await db.SaveChangesAsync(cancellationToken);
 
-            if (request.AdminUserIds is { Length: > 0 })
+            if (adminUserIds.Count > 0)
             {
                 var viewAdminRole = await db.TeamRoles
                     .Where(p => p.Name == roleOptions.DefaultViewCreatorRole)
                     .SingleAsync(cancellationToken);
-                await ViewAdminUsers.AddAsync(db, claimsService, newView.Id, viewAdminRole.Id, request.AdminUserIds, cancellationToken);
+                await ViewAdminUsers.AddAsync(db, claimsService, newView.Id, viewAdminRole.Id, adminUserIds, cancellationToken);
             }
 
             return newView.ToView();

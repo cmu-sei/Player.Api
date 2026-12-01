@@ -77,6 +77,8 @@ public class Create
 
             viewEntity.DateCreated = DateTime.UtcNow;
 
+            var adminUserIds = await ViewAdminUsers.ResolveAsync(db, request.AdminUserIds, cancellationToken);
+
             var viewAdminRole = await db.TeamRoles
                 .Where(p => p.Name == roleOptions.DefaultViewCreatorRole)
                 .SingleAsync(cancellationToken);
@@ -108,7 +110,7 @@ public class Create
                 await db.SaveChangesAsync(cancellationToken);
             }
 
-            await ViewAdminUsers.AddAsync(db, claimsService, viewEntity.Id, viewAdminRole.Id, request.AdminUserIds, cancellationToken);
+            await ViewAdminUsers.AddAsync(db, claimsService, viewEntity.Id, viewAdminRole.Id, adminUserIds, cancellationToken);
 
             var item = await db.Views
                 .SingleOrDefaultAsync(o => o.Id == viewEntity.Id, cancellationToken);
