@@ -135,6 +135,44 @@ public class ViewRequestTests(DatabaseFixture fixture, PlayerAppFactory factory)
         Assert.Equal(teamMembership.Id, viewMembership.PrimaryTeamMembershipId);
     }
 
+    /// <summary>Service accounts named in <c>adminUserIds</c> land on the creator's Admin team.</summary>
+    [Fact]
+    public async Task Create_puts_the_admin_users_on_the_admin_team()
+    {
+        var service = await Actor().SeedAsync();
+
+        var created = await ReadAsync<View>(await RootClient.PostAsJsonAsync(
+            "api/views", new { name = "With service", adminUserIds = new[] { service.Id } }, Ct));
+
+        await using var db = NewContext();
+        var team = await db.Teams.SingleAsync(x => x.ViewId == created.Id, Ct);
+        var membership = await db.ViewMemberships.SingleAsync(x => x.ViewId == created.Id && x.UserId == service.Id, Ct);
+        var teamMembership = await db.TeamMemberships.SingleAsync(x => x.TeamId == team.Id && x.UserId == service.Id, Ct);
+        Assert.Equal(teamMembership.Id, membership.PrimaryTeamMembershipId);
+    }
+
+    /// <summary>With no creator Admin team, Player creates one for the admin users.</summary>
+    [Fact]
+    public async Task Create_makes_an_admin_team_for_the_admin_users_when_none_was_requested()
+    {
+        var service = await Actor().SeedAsync();
+
+        var created = await ReadAsync<View>(await RootClient.PostAsJsonAsync(
+            "api/views", new { name = "Service only", createAdminTeam = false, adminUserIds = new[] { service.Id } }, Ct));
+
+        await using var db = NewContext();
+        var team = await db.Teams.SingleAsync(x => x.ViewId == created.Id, Ct);
+        Assert.Equal(TestData.TeamRoles.ViewAdmin, team.RoleId);
+        Assert.Single(await db.TeamMemberships.Where(x => x.TeamId == team.Id).ToListAsync(Ct));
+    }
+
+    [Fact]
+    public async Task Create_reports_an_unknown_admin_user_as_not_found()
+    {
+        await AssertProblem(HttpStatusCode.NotFound, await RootClient.PostAsJsonAsync(
+            "api/views", new { name = "Ghost", adminUserIds = new[] { Guid.NewGuid() } }, Ct));
+    }
+
     /// <summary>A view creator role setting that names no team role fails view creation with a 500.</summary>
     [Fact]
     public async Task Create_fails_when_the_configured_view_creator_role_does_not_exist()
@@ -510,6 +548,42 @@ public class ViewRequestTests(DatabaseFixture fixture, PlayerAppFactory factory)
 
         await using var db = NewContext();
         Assert.Equal("Alpha", (await db.Teams.SingleAsync(x => x.ViewId == clone.Id, Ct)).Name);
+    }
+
+    /// <summary>A clone whose source has no admin-role team gets an Admin team for the admin users.</summary>
+    [Fact]
+    public async Task Clone_adds_an_admin_team_for_the_admin_users_when_the_source_has_none()
+    {
+        var service = await Actor().SeedAsync();
+        var view = TestData.View("Original");
+        await Seed(view, TestData.Team(view.Id, "Alpha"));
+
+        var clone = await ReadAsync<View>(await RootClient.PostAsJsonAsync(
+            $"api/views/{view.Id}/clone", new { adminUserIds = new[] { service.Id } }, Ct));
+
+        await using var db = NewContext();
+        var teams = await db.Teams.Where(x => x.ViewId == clone.Id).ToListAsync(Ct);
+        var admin = Assert.Single(teams, x => x.RoleId == TestData.TeamRoles.ViewAdmin);
+        Assert.Equal(2, teams.Count);
+        Assert.Single(await db.TeamMemberships.Where(x => x.TeamId == admin.Id && x.UserId == service.Id).ToListAsync(Ct));
+        Assert.Equal(0, await db.ViewMemberships.CountAsync(x => x.ViewId == view.Id, Ct));
+    }
+
+    /// <summary>A clone that already has an admin-role team reuses it rather than adding another.</summary>
+    [Fact]
+    public async Task Clone_reuses_the_cloned_admin_team_for_the_admin_users()
+    {
+        var service = await Actor().SeedAsync();
+        var view = TestData.View("Original");
+        await Seed(view, TestData.Team(view.Id, "Staff", TestData.TeamRoles.ViewAdmin));
+
+        var clone = await ReadAsync<View>(await RootClient.PostAsJsonAsync(
+            $"api/views/{view.Id}/clone", new { adminUserIds = new[] { service.Id } }, Ct));
+
+        await using var db = NewContext();
+        var team = await db.Teams.SingleAsync(x => x.ViewId == clone.Id, Ct);
+        Assert.Equal("Staff", team.Name);
+        Assert.Single(await db.TeamMemberships.Where(x => x.TeamId == team.Id).ToListAsync(Ct));
     }
 
     [Fact]

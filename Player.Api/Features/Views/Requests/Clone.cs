@@ -19,6 +19,8 @@ using Player.Api.Data.Data.Models;
 using Player.Api.Features.Applications;
 using Player.Api.Features.Teams;
 using Player.Api.Infrastructure.Authorization;
+using Player.Api.Options;
+using Player.Api.Services;
 using Player.Api.Infrastructure.Endpoints;
 using Player.Api.Infrastructure.Exceptions;
 
@@ -34,6 +36,12 @@ public class Clone
         public string Name { get; set; }
         public string Description { get; set; }
         public bool? IsTemplate { get; set; }
+
+        /// <summary>
+        /// Users, such as a service account, to put on the clone's team with the view-creator role. An "Admin"
+        /// team is created when the clone has none.
+        /// </summary>
+        public Guid[] AdminUserIds { get; set; }
     }
 
     public class Endpoint : IEndpoint
@@ -56,7 +64,7 @@ public class Clone
         }
     }
 
-    public class Handler(IPlayerAuthorizationService authorizationService, PlayerContext db) : BaseHandler<Command, View>
+    public class Handler(IPlayerAuthorizationService authorizationService, PlayerContext db, IUserClaimsService claimsService, RoleOptions roleOptions) : BaseHandler<Command, View>
     {
         public override async Task<bool> Authorize(Command request, CancellationToken cancellationToken) =>
             await authorizationService.Authorize([SystemPermission.CreateViews], [], [], cancellationToken) &&
@@ -207,7 +215,16 @@ public class Clone
             }
 
             await db.SaveChangesAsync(cancellationToken);
-            return newView.ToView();
+
+            if (request.AdminUserIds is { Length: > 0 })
+            {
+                var viewAdminRole = await db.TeamRoles
+                    .Where(p => p.Name == roleOptions.DefaultViewCreatorRole)
+                    .SingleAsync(cancellationToken);
+                await ViewAdminUsers.AddAsync(db, claimsService, newView.Id, viewAdminRole.Id, request.AdminUserIds, cancellationToken);
+            }
+
+            return (await db.Views.SingleAsync(o => o.Id == newView.Id, cancellationToken)).ToView();
         }
     }
 }

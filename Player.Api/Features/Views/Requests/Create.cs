@@ -17,6 +17,7 @@ using Player.Api.Data.Data.Models;
 using Player.Api.Infrastructure.Authorization;
 using Player.Api.Infrastructure.Endpoints;
 using Player.Api.Options;
+using Player.Api.Services;
 
 namespace Player.Api.Features.Views;
 
@@ -31,6 +32,12 @@ public class Create
         public ViewStatus Status { get; set; }
         public bool IsTemplate { get; set; }
         public bool CreateAdminTeam { get; set; } = true;
+
+        /// <summary>
+        /// Users, such as a service account, to put on the team with the view-creator role. An "Admin" team is
+        /// created when the view has none.
+        /// </summary>
+        public Guid[] AdminUserIds { get; set; }
     }
 
     public class Endpoint : IEndpoint
@@ -55,6 +62,7 @@ public class Create
     public class Handler(IIdentityResolver identityResolver,
                          IPlayerAuthorizationService authorizationService,
                          PlayerContext db,
+                         IUserClaimsService claimsService,
                          RoleOptions roleOptions) : BaseHandler<Command, View>
     {
         public override async Task<bool> Authorize(Command request, CancellationToken cancellationToken) =>
@@ -100,7 +108,7 @@ public class Create
                 await db.SaveChangesAsync(cancellationToken);
             }
 
-            await db.SaveChangesAsync(cancellationToken);
+            await ViewAdminUsers.AddAsync(db, claimsService, viewEntity.Id, viewAdminRole.Id, request.AdminUserIds, cancellationToken);
 
             var item = await db.Views
                 .SingleOrDefaultAsync(o => o.Id == viewEntity.Id, cancellationToken);
