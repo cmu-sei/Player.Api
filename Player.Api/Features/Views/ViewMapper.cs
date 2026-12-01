@@ -40,6 +40,7 @@ public static partial class ViewMapper
     [MapperRequiredMapping(RequiredMappingStrategy.Source)]
     [MapperIgnoreSource(nameof(Create.Command.Id))]
     [MapperIgnoreSource(nameof(Create.Command.CreateAdminTeam))]
+    [MapperIgnoreSource(nameof(Create.Command.AdminUserIds))]
     public static partial ViewEntity ToEntity(this Create.Command source);
 
     /// <summary>

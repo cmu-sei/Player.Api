@@ -21,6 +21,8 @@ using Player.Api.Features.Teams;
 using Player.Api.Infrastructure.Authorization;
 using Player.Api.Infrastructure.Endpoints;
 using Player.Api.Infrastructure.Exceptions;
+using Player.Api.Options;
+using Player.Api.Services;
 
 namespace Player.Api.Features.Views;
 
@@ -34,6 +36,12 @@ public class Clone
         public string Name { get; set; }
         public string Description { get; set; }
         public bool? IsTemplate { get; set; }
+
+        /// <summary>
+        /// Users, such as a service account, to put on the clone's team with the view-creator role. An "Admin"
+        /// team is created when the clone has none.
+        /// </summary>
+        public Guid[] AdminUserIds { get; set; }
     }
 
     public class Endpoint : IEndpoint
@@ -56,7 +64,7 @@ public class Clone
         }
     }
 
-    public class Handler(IPlayerAuthorizationService authorizationService, PlayerContext db) : BaseHandler<Command, View>
+    public class Handler(IPlayerAuthorizationService authorizationService, PlayerContext db, IUserClaimsService claimsService, RoleOptions roleOptions) : BaseHandler<Command, View>
     {
         public override async Task<bool> Authorize(Command request, CancellationToken cancellationToken) =>
             await authorizationService.Authorize([SystemPermission.CreateViews], [], [], cancellationToken) &&
@@ -89,6 +97,13 @@ public class Clone
             var refused = view.Applications.FirstOrDefault(x => !ApplicationUrls.IsAllowed(x.Url));
             if (refused != null)
                 throw new ConflictException($"Application {refused.GetName()} ({refused.Id}): {ApplicationUrls.InvalidMessage}");
+
+            var adminUserIds = await ViewAdminUsers.ResolveAsync(db, request.AdminUserIds, cancellationToken);
+
+            // Looked up before anything is saved, so a missing role fails the request without leaving a clone behind.
+            var viewAdminRole = adminUserIds.Count == 0 ? null : await db.TeamRoles
+                .Where(p => p.Name == roleOptions.DefaultViewCreatorRole)
+                .SingleAsync(cancellationToken);
 
             var newView = view.Clone();
             newView.Name = $"Clone of {newView.Name}";
@@ -207,6 +222,12 @@ public class Clone
             }
 
             await db.SaveChangesAsync(cancellationToken);
+
+            if (adminUserIds.Count > 0)
+            {
+                await ViewAdminUsers.AddAsync(db, claimsService, newView.Id, viewAdminRole.Id, adminUserIds, cancellationToken);
+            }
+
             return newView.ToView();
         }
     }
