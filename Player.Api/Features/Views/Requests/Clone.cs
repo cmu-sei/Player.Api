@@ -224,7 +224,7 @@ public class Clone
                 await ViewAdminUsers.AddAsync(db, claimsService, newView.Id, viewAdminRole.Id, request.AdminUserIds, cancellationToken);
             }
 
-            return (await db.Views.SingleAsync(o => o.Id == newView.Id, cancellationToken)).ToView();
+            return newView.ToView();
         }
     }
 }
