@@ -19,10 +19,10 @@ using Player.Api.Data.Data.Models;
 using Player.Api.Features.Applications;
 using Player.Api.Features.Teams;
 using Player.Api.Infrastructure.Authorization;
-using Player.Api.Options;
-using Player.Api.Services;
 using Player.Api.Infrastructure.Endpoints;
 using Player.Api.Infrastructure.Exceptions;
+using Player.Api.Options;
+using Player.Api.Services;
 
 namespace Player.Api.Features.Views;
 
@@ -99,6 +99,11 @@ public class Clone
                 throw new ConflictException($"Application {refused.GetName()} ({refused.Id}): {ApplicationUrls.InvalidMessage}");
 
             var adminUserIds = await ViewAdminUsers.ResolveAsync(db, request.AdminUserIds, cancellationToken);
+
+            // Looked up before anything is saved, so a missing role fails the request without leaving a clone behind.
+            var viewAdminRole = adminUserIds.Count == 0 ? null : await db.TeamRoles
+                .Where(p => p.Name == roleOptions.DefaultViewCreatorRole)
+                .SingleAsync(cancellationToken);
 
             var newView = view.Clone();
             newView.Name = $"Clone of {newView.Name}";
@@ -220,9 +225,6 @@ public class Clone
 
             if (adminUserIds.Count > 0)
             {
-                var viewAdminRole = await db.TeamRoles
-                    .Where(p => p.Name == roleOptions.DefaultViewCreatorRole)
-                    .SingleAsync(cancellationToken);
                 await ViewAdminUsers.AddAsync(db, claimsService, newView.Id, viewAdminRole.Id, adminUserIds, cancellationToken);
             }
 

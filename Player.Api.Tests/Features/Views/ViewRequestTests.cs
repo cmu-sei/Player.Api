@@ -595,6 +595,24 @@ public class ViewRequestTests(DatabaseFixture fixture, PlayerAppFactory factory)
         Assert.Equal(0, await db.ViewMemberships.CountAsync(x => x.ViewId == view.Id, Ct));
     }
 
+    /// <summary>A view creator role that doesn't exist fails the clone before it is saved.</summary>
+    [Fact]
+    public async Task Clone_with_admin_users_fails_without_a_clone_when_the_view_creator_role_does_not_exist()
+    {
+        var service = await Actor().SeedAsync();
+        var view = TestData.View("Original");
+        await Seed(view);
+        var role = await Db.TeamRoles.SingleAsync(x => x.Id == TestData.TeamRoles.ViewAdmin, Ct);
+        role.Name = $"Renamed {Guid.NewGuid():N}";
+        await Db.SaveChangesAsync(Ct);
+
+        await AssertProblem(HttpStatusCode.InternalServerError, await RootClient.PostAsJsonAsync(
+            $"api/views/{view.Id}/clone", new { adminUserIds = new[] { service.Id } }, Ct));
+
+        await using var db = NewContext();
+        Assert.Equal([view.Id], await db.Views.Select(x => x.Id).ToListAsync(Ct));
+    }
+
     /// <summary>A clone that already has an admin-role team reuses it rather than adding another.</summary>
     [Fact]
     public async Task Clone_reuses_the_cloned_admin_team_for_the_admin_users()

@@ -91,7 +91,7 @@ public class Create
             // Create an Admin team with the caller as a member
             if (request.CreateAdminTeam)
             {
-                teamEntity = new TeamEntity() { Name = "Admin", RoleId = viewAdminRole.Id };
+                teamEntity = new TeamEntity() { Name = ViewAdminUsers.AdminTeamName, RoleId = viewAdminRole.Id };
                 viewMembershipEntity = new ViewMembershipEntity { View = viewEntity, UserId = userId };
                 viewEntity.Teams.Add(teamEntity);
                 viewEntity.Memberships.Add(viewMembershipEntity);
