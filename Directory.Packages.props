@@ -61,7 +61,7 @@
     <PackageVersion Include="coverlet.MTP" Version="10.0.1" />
     <!-- The Crucible API test harness: hosts the application in process (WebApplicationFactory), a
          Testcontainers PostgreSQL database per test, the SignalR client and NSubstitute. -->
-    <PackageVersion Include="Crucible.Common.Testing" Version="0.1.0-local.2" />
+    <PackageVersion Include="Crucible.Common.Testing" Version="0.1.0-local.3" />
     <PackageVersion Include="NSubstitute" Version="6.2.0" />
     <PackageVersion Include="xunit.v3" Version="4.0.4" />
   </ItemGroup>
