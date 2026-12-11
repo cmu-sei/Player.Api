@@ -144,7 +144,7 @@ public class HubConnectionTests(DatabaseFixture fixture, PlayerAppFactory factor
     /// </summary>
     private HubConnection Connection(TestActor actor, string path)
     {
-        var session = Client().DefaultRequestHeaders.GetValues(TestDatabaseScope.HeaderName).Single();
+        var session = Client().DefaultRequestHeaders.GetValues(TestSessions.HeaderName).Single();
 
         return new HubConnectionBuilder()
             .WithUrl($"http://localhost{path}", options =>
@@ -158,7 +158,7 @@ public class HubConnectionTests(DatabaseFixture fixture, PlayerAppFactory factor
                     {
                         request.Headers[TestAuthHandler.UserHeader] = actor.Id.ToString();
                         request.Headers[TestAuthHandler.NameHeader] = actor.Name;
-                        request.Headers[TestDatabaseScope.HeaderName] = session;
+                        request.Headers[TestSessions.HeaderName] = session;
                     };
 
                     return await client.ConnectAsync(context.Uri, ct);

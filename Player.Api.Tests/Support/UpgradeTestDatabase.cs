@@ -118,7 +118,7 @@ public sealed class UpgradeTestDatabase(string migrationsAssembly) : IAsyncDispo
 
     internal PlayerContext CreateContext(string connectionString)
     {
-        var (services, _) = PlayerContextFactory.CreateServices();
+        var services = PlayerContextFactory.CreateServices();
 
         return PlayerContextFactory.CreateContext(
             builder => builder.UseNpgsql(connectionString, npgsql => npgsql.MigrationsAssembly(migrationsAssembly)),

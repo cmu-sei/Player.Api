@@ -23,18 +23,16 @@ namespace Player.Api.Tests.Support;
 internal static class PlayerContextFactory
 {
     /// <summary>
-    /// Creates the service provider a session shares across all of its contexts, along with the
-    /// substituted mediator tests assert on.
+    /// Creates the service provider a session shares across all of its contexts, holding the
+    /// substituted mediator tests assert on (<see cref="DatabaseTestBase.Mediator"/>).
     /// </summary>
-    public static (IServiceProvider Services, IMediator Mediator) CreateServices()
+    public static IServiceProvider CreateServices()
     {
-        var mediator = Substitute.For<IMediator>();
-
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSingleton(mediator);
+        services.AddSingleton(Substitute.For<IMediator>());
 
-        return (services.BuildServiceProvider(), mediator);
+        return services.BuildServiceProvider();
     }
 
     /// <summary>
