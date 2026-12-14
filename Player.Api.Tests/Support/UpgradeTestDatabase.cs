@@ -38,6 +38,12 @@ public sealed class UpgradeTestDatabase(string migrationsAssembly) : IAsyncDispo
 
     private readonly ConcurrentDictionary<string, Lazy<Task<string>>> _templates = new(StringComparer.Ordinal);
     private readonly Lazy<Task<PostgreSqlContainer>> _container = new(StartAsync, LazyThreadSafetyMode.ExecutionAndPublication);
+
+    /// <summary>
+    /// The services every context made here shares, disposed with the server. No upgrade test asserts on
+    /// the mediator, which reads and seeds through raw SQL.
+    /// </summary>
+    private readonly IServiceProvider _services = PlayerContextFactory.CreateServices();
     private int _databaseCount;
 
     /// <summary>
@@ -67,6 +73,11 @@ public sealed class UpgradeTestDatabase(string migrationsAssembly) : IAsyncDispo
         if (_container.IsValueCreated && _container.Value.IsCompletedSuccessfully)
         {
             await (await _container.Value).DisposeAsync();
+        }
+
+        if (_services is IAsyncDisposable services)
+        {
+            await services.DisposeAsync();
         }
     }
 
@@ -116,14 +127,10 @@ public sealed class UpgradeTestDatabase(string migrationsAssembly) : IAsyncDispo
             Database = databaseName
         }.ConnectionString;
 
-    internal PlayerContext CreateContext(string connectionString)
-    {
-        var services = PlayerContextFactory.CreateServices();
-
-        return PlayerContextFactory.CreateContext(
+    internal PlayerContext CreateContext(string connectionString) =>
+        PlayerContextFactory.CreateContext(
             builder => builder.UseNpgsql(connectionString, npgsql => npgsql.MigrationsAssembly(migrationsAssembly)),
-            services);
-    }
+            _services);
 
     private async Task ExecuteMaintenanceAsync(string sql)
     {
