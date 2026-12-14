@@ -33,6 +33,8 @@
     <!-- Hosts Player.Api in process over TestServer, so the tests drive the real Startup, on a PostgreSQL
          database per test; brings the SignalR client the hubs' connection tests use. -->
     <PackageReference Include="Crucible.Common.Testing" />
+    <!-- UpgradeTestDatabase's own container, for the migrations' upgrade tests. -->
+    <PackageReference Include="Testcontainers.PostgreSql" />
   </ItemGroup>
 
   <ItemGroup>

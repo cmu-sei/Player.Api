@@ -62,7 +62,7 @@ Restore-time warnings stay warnings, through `WarningsNotAsErrors`. NU1901 to NU
 
 `.editorconfig` raises xUnit1004, so a test parked with `[Fact(Skip = "...")]` fails the build. Runtime conditional skips through `Assert.SkipWhen` remain available when a test has nothing meaningful to assert.
 
-Package versions live in `Directory.Packages.props`. `Microsoft.AspNetCore.Mvc.Testing`, `Microsoft.AspNetCore.SignalR.Client` and `Testcontainers.PostgreSql` are not referenced here: they come through `Crucible.Common.Testing`, at the versions its release was built and tested with. `Mvc.Testing` tracks the ASP.NET Core version, because it has to build the host the application's own framework reference expects, so a new ASP.NET Core version arrives with a new release of the package.
+Package versions live in `Directory.Packages.props`. `Microsoft.AspNetCore.Mvc.Testing` and `Microsoft.AspNetCore.SignalR.Client` are not referenced here: they come through `Crucible.Common.Testing`, at the versions its release was built and tested with, which can be a later 10.0 patch than the application's own ASP.NET Core packages. A new ASP.NET Core major version arrives with a new release of the package. `Testcontainers.PostgreSql` is referenced directly, because `UpgradeTestDatabase` starts a container of its own, at no lower a version than the package requires.
 
 ## Test runner
 
@@ -82,16 +82,16 @@ For tests that need a database but not the application:
 - `NewContext()` - Another context over the same database, for re-reading through a cold change tracker after a save. The caller owns it.
 - `ReadBack(db => ...)` - The same cold read in one expression, on a fresh context it disposes: `var stored = await ReadBack(db => db.Views.SingleAsync(x => x.Id == id, Ct));`.
 - `Session` - The database of the running test. `ApiTestBase` registers it so that the requests a test sends reach it.
-- `Mediator` - The substituted mediator that `PublishEventsAsync` resolves on a context the test made. Assert on it to verify published entity events. A context made for a request resolves the request's own mediator instead, so entity events reach the real handlers there.
+- `Mediator` - Player's own, not the package's. The substituted mediator that `PublishEventsAsync` resolves on a context the test made. Assert on it to verify published entity events. A context made for a request resolves the request's own mediator instead, so entity events reach the real handlers there.
 - `Ct` - The cancellation token of the running test. Pass it to awaited calls, so that the runner can cancel a hung test. A query blocked on a PostgreSQL lock would otherwise hold the whole run open.
 - `WaitUntil(condition, what)` - Polls for an effect that arrives on a thread the test does not own, on a ten second budget.
 - `Fixture` - The run-wide `DatabaseFixture`.
 
-These come from the shared `DatabaseTestBase<PlayerContext>`; Player's `DatabaseTestBase` adds only `Fixture`.
+These come from the package's `DatabaseTestBase<PlayerContext>`; Player's `DatabaseTestBase` adds `Mediator` and `Fixture`.
 
 ## ApiTestBase
 
-Extends `DatabaseTestBase` for tests that drive the application over HTTP:
+Extends the package's `DatabaseTestBase<PlayerContext>`, so it has everything above except `Mediator`, for tests that drive the application over HTTP. A request's entity events reach the real handlers, so an HTTP test asserts on their effects rather than on a mediator:
 
 - `Root` - An actor holding every system permission, seeded before every test, for tests concerned with what an endpoint does rather than who may call it.
 - `RootClient` - An `HttpClient` acting as `Root`.
