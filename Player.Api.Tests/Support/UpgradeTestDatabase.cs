@@ -41,7 +41,7 @@ public sealed class UpgradeTestDatabase(string migrationsAssembly) : IAsyncDispo
 
     /// <summary>
     /// The services every context made here shares, disposed with the server. No upgrade test asserts on
-    /// the mediator, which reads and seeds through raw SQL.
+    /// the mediator; they seed and read through raw SQL, so one substitute can serve every session.
     /// </summary>
     private readonly IServiceProvider _services = PlayerContextFactory.CreateServices();
     private int _databaseCount;
@@ -69,15 +69,20 @@ public sealed class UpgradeTestDatabase(string migrationsAssembly) : IAsyncDispo
 
     public async ValueTask DisposeAsync()
     {
-        // Nothing to tear down if no test ever asked for an upgrade database.
-        if (_container.IsValueCreated && _container.Value.IsCompletedSuccessfully)
+        try
         {
-            await (await _container.Value).DisposeAsync();
+            // Nothing to tear down if no test ever asked for an upgrade database.
+            if (_container.IsValueCreated && _container.Value.IsCompletedSuccessfully)
+            {
+                await (await _container.Value).DisposeAsync();
+            }
         }
-
-        if (_services is IAsyncDisposable services)
+        finally
         {
-            await services.DisposeAsync();
+            if (_services is IAsyncDisposable services)
+            {
+                await services.DisposeAsync();
+            }
         }
     }
 
