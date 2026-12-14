@@ -3,7 +3,6 @@
 
 using System.Net;
 using System.Text.Json.Serialization;
-using Microsoft.AspNetCore.Http.Connections;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Extensions.DependencyInjection;
 using Player.Api.Data.Data.Models;
@@ -139,32 +138,14 @@ public class HubConnectionTests(DatabaseFixture fixture, PlayerAppFactory factor
     }
 
     /// <summary>
-    /// A WebSocket to the <c>TestServer</c>, carrying the headers every <c>ApiTestBase</c> client sends. The
-    /// JSON protocol reads enums as strings, as <c>Startup</c>'s <c>AddJsonProtocol</c> writes them.
+    /// A connection as <paramref name="actor"/>, over the package's <c>HubConnectionFor</c>. The JSON
+    /// protocol reads enums as strings, as <c>Startup</c>'s <c>AddJsonProtocol</c> writes them.
     /// </summary>
-    private HubConnection Connection(TestActor actor, string path)
-    {
-        var session = Client().DefaultRequestHeaders.GetValues(TestDatabaseScope.HeaderName).Single();
-
-        return new HubConnectionBuilder()
-            .WithUrl($"http://localhost{path}", options =>
-            {
-                options.Transports = HttpTransportType.WebSockets;
-                options.SkipNegotiation = true;
-                options.WebSocketFactory = async (context, ct) =>
-                {
-                    var client = Factory.Server.CreateWebSocketClient();
-                    client.ConfigureRequest = request =>
-                    {
-                        request.Headers[TestAuthHandler.UserHeader] = actor.Id.ToString();
-                        request.Headers[TestAuthHandler.NameHeader] = actor.Name;
-                        request.Headers[TestDatabaseScope.HeaderName] = session;
-                    };
-
-                    return await client.ConnectAsync(context.Uri, ct);
-                };
-            })
-            .AddJsonProtocol(options => options.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter()))
-            .Build();
-    }
+    private HubConnection Connection(TestActor actor, string path) =>
+        HubConnectionFor(
+            path,
+            builder => builder.AddJsonProtocol(
+                options => options.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter())),
+            (TestAuthHandler.UserHeader, actor.Id.ToString()),
+            (TestAuthHandler.NameHeader, actor.Name));
 }

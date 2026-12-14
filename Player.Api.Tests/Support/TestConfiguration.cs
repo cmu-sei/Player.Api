@@ -37,7 +37,7 @@ internal static class TestConfiguration
 
         // Startup must select a provider before the test factory can replace its context registration.
         // InMemory keeps that otherwise-unused startup registration self-contained. Database-backed
-        // tests receive their PostgreSQL context from TestDatabaseScope instead.
+        // tests receive their PostgreSQL context from AddTestDatabase instead.
         ["Database:Provider"] = "InMemory",
 
         // One host serves the whole run, and the claims cache is keyed on user id alone. Cached

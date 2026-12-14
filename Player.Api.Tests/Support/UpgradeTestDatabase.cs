@@ -38,6 +38,12 @@ public sealed class UpgradeTestDatabase(string migrationsAssembly) : IAsyncDispo
 
     private readonly ConcurrentDictionary<string, Lazy<Task<string>>> _templates = new(StringComparer.Ordinal);
     private readonly Lazy<Task<PostgreSqlContainer>> _container = new(StartAsync, LazyThreadSafetyMode.ExecutionAndPublication);
+
+    /// <summary>
+    /// The services every context made here shares, disposed with the server. No upgrade test asserts on
+    /// the mediator; they seed and read through raw SQL, so one substitute can serve every session.
+    /// </summary>
+    private readonly IServiceProvider _services = PlayerContextFactory.CreateServices();
     private int _databaseCount;
 
     /// <summary>
@@ -63,10 +69,20 @@ public sealed class UpgradeTestDatabase(string migrationsAssembly) : IAsyncDispo
 
     public async ValueTask DisposeAsync()
     {
-        // Nothing to tear down if no test ever asked for an upgrade database.
-        if (_container.IsValueCreated && _container.Value.IsCompletedSuccessfully)
+        try
         {
-            await (await _container.Value).DisposeAsync();
+            // Nothing to tear down if no test ever asked for an upgrade database.
+            if (_container.IsValueCreated && _container.Value.IsCompletedSuccessfully)
+            {
+                await (await _container.Value).DisposeAsync();
+            }
+        }
+        finally
+        {
+            if (_services is IAsyncDisposable services)
+            {
+                await services.DisposeAsync();
+            }
         }
     }
 
@@ -116,14 +132,10 @@ public sealed class UpgradeTestDatabase(string migrationsAssembly) : IAsyncDispo
             Database = databaseName
         }.ConnectionString;
 
-    internal PlayerContext CreateContext(string connectionString)
-    {
-        var (services, _) = PlayerContextFactory.CreateServices();
-
-        return PlayerContextFactory.CreateContext(
+    internal PlayerContext CreateContext(string connectionString) =>
+        PlayerContextFactory.CreateContext(
             builder => builder.UseNpgsql(connectionString, npgsql => npgsql.MigrationsAssembly(migrationsAssembly)),
-            services);
-    }
+            _services);
 
     private async Task ExecuteMaintenanceAsync(string sql)
     {
