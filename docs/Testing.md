@@ -105,7 +105,7 @@ Extends the package's `DatabaseTestBase<PlayerContext>`, so it has everything ab
 - `Factory` - The run-wide host. `Hub<T>()`, `Webhooks` and `OutboundHttp` are what the application broadcast, queued and requested; `FileUploadBasePath` is where its uploads landed.
 - `Seed(params object[])` - Inherited. Adds entities and saves.
 
-The HTTP helpers come from the shared `ApiTestBase<PlayerContext>`; Player's `ApiTestBase` adds `Root`, `RootClient`, `Actor()`, `Client(actor)` and `Factory`.
+The HTTP helpers come from the package's `ApiTestBase<PlayerContext>`; Player's `ApiTestBase` adds `Root`, `RootClient`, `Actor()`, `Client(actor)`, `Factory` and `Fixture`.
 
 A typical test looks like this:
 
