@@ -2,7 +2,9 @@
 // Released under a MIT (SEI)-style license. See LICENSE.md in the project root for license information.
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using Microsoft.AspNetCore.Authorization;
 using Player.Api.ViewModels;
 using Microsoft.AspNetCore.SignalR;
@@ -17,6 +19,8 @@ namespace Player.Api.Hubs
     [Authorize(AuthenticationSchemes = "Bearer")]
     public class ViewHub : Hub
     {
+        private const string ViewStartTimesKey = "viewStartTimes";
+
         private readonly INotificationService _notificationService;
         private readonly CancellationToken _ct;
         private readonly IPresenceService _presenceService;
@@ -66,6 +70,10 @@ namespace Player.Api.Hubs
                 _logger.LogWarning(ex, "Failed to register presence for View {ViewId}", id);
             }
 
+            // Kept on the connection so that leaving can report how long the view was open. A repeated Join
+            // keeps the first time.
+            GetViewStartTimes().TryAdd(id, Stopwatch.GetTimestamp());
+
             try
             {
                 // Emit xAPI view viewed statement when user joins hub
@@ -106,34 +114,82 @@ namespace Player.Api.Hubs
 
         public async Task Leave(string idString)
         {
-            // remove connection from presence service
-            var presenceId = Context.Items["presenceId"];
-
-            if (presenceId != null)
-            {
-                await _presenceService.RemoveConnectionFromView((Guid)presenceId, Context.User.GetId(), Context.ConnectionId, _ct);
-                Context.Items.Remove("presenceId");
-            }
+            var endedAt = Stopwatch.GetTimestamp();
+            await RemovePresence();
 
             // A connection is only ever in a group named by a valid id, so there is nothing to leave otherwise.
             if (Guid.TryParse(idString, out var id))
             {
                 await Groups.RemoveFromGroupAsync(Context.ConnectionId, id.ToString());
+                await EmitViewTerminated(id, endedAt);
             }
         }
 
         public override async Task OnDisconnectedAsync(Exception ex)
         {
-            // remove connection from presence service
-            var presenceId = Context.Items["presenceId"];
+            var endedAt = Stopwatch.GetTimestamp();
+            await RemovePresence();
 
-            if (presenceId != null)
+            // A closed tab never calls Leave, so any view still open on this connection ends here.
+            foreach (var viewId in GetViewStartTimes().Keys)
             {
-                await _presenceService.RemoveConnectionFromView((Guid)presenceId, Context.User.GetId(), Context.ConnectionId, _ct);
-                Context.Items.Remove("presenceId");
+                await EmitViewTerminated(viewId, endedAt);
             }
 
             await base.OnDisconnectedAsync(ex);
+        }
+
+        /// <summary>
+        /// Removes this connection from the presence service. A failure is logged rather than thrown, so that
+        /// the caller still leaves the view and its end is still recorded.
+        /// </summary>
+        private async Task RemovePresence()
+        {
+            if (Context.Items["presenceId"] is not Guid presenceId)
+                return;
+
+            try
+            {
+                await _presenceService.RemoveConnectionFromView(presenceId, Context.User.GetId(), Context.ConnectionId, _ct);
+                Context.Items.Remove("presenceId");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to remove presence {PresenceId}", presenceId);
+            }
+        }
+
+        /// <summary>
+        /// Emits the xAPI terminated statement for a view this connection joined, with the time from
+        /// joining until <paramref name="endedAt"/>. Does nothing for a view it did not join, or has already left.
+        /// </summary>
+        private async Task EmitViewTerminated(Guid viewId, long endedAt)
+        {
+            if (!GetViewStartTimes().TryRemove(viewId, out var startedAt))
+                return;
+
+            try
+            {
+                await _xApiService.EmitViewTerminatedAsync(viewId, Stopwatch.GetElapsedTime(startedAt, endedAt), _ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to emit xAPI view terminated statement for View {ViewId}", viewId);
+            }
+        }
+
+        /// <summary>When this connection joined each view it is in, as <see cref="Stopwatch"/> timestamps.</summary>
+        private ConcurrentDictionary<Guid, long> GetViewStartTimes()
+        {
+            if (Context.Items.TryGetValue(ViewStartTimesKey, out var value) &&
+                value is ConcurrentDictionary<Guid, long> startTimes)
+            {
+                return startTimes;
+            }
+
+            startTimes = new ConcurrentDictionary<Guid, long>();
+            Context.Items[ViewStartTimesKey] = startTimes;
+            return startTimes;
         }
 
         // return user statuses for accessible teams and subscribe to updates

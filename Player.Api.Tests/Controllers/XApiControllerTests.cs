@@ -2,17 +2,21 @@
 // Released under a MIT (SEI)-style license. See LICENSE.md in the project root for license information.
 
 using System.Net;
+using System.Security.Claims;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Player.Api.Controllers;
+using Player.Api.Data.Data.Models;
+using Player.Api.Infrastructure.Authorization;
+using Player.Api.Infrastructure.Exceptions;
 using Player.Api.Services;
 using Player.Api.Tests.Support;
 
 namespace Player.Api.Tests.Controllers;
 
 /// <summary>
-/// Covers <c>XApiController</c> over HTTP: its four routes, their parameter binding, and the
-/// short-circuit every one of them starts with.
+/// Covers <c>XApiController</c> over HTTP: its one route, its parameter binding, and the
+/// short-circuit it starts with.
 /// </summary>
 /// <remarks>
 /// xAPI is off for the whole run — <c>appsettings.json</c> ships <c>XApiOptions:Enabled</c> false and
@@ -25,18 +29,10 @@ public class XApiControllerTests(DatabaseFixture fixture, PlayerAppFactory facto
     : ApiTestBase(fixture, factory)
 {
     /// <summary>
-    /// The ids are never looked up: the guard returns before the service reads anything, so a route
-    /// naming a view that does not exist is still a 200.
+    /// The view id is never looked up: the guard returns before the service reads anything, so a route
+    /// naming a view that does not exist is still a 200. An application url is what a UI built before the
+    /// parameter was dropped still sends, and it has to go on being accepted.
     /// </summary>
-    [Fact]
-    public async Task Viewed_is_accepted_and_records_nothing()
-    {
-        var response = await RootClient.PostAsync($"api/xapi/viewed/view/{Guid.NewGuid()}", null, Ct);
-
-        await AssertStatus(HttpStatusCode.OK, response);
-        await AssertNothingQueued();
-    }
-
     [Fact]
     public async Task Application_switched_is_accepted_and_records_nothing()
     {
@@ -50,32 +46,12 @@ public class XApiControllerTests(DatabaseFixture fixture, PlayerAppFactory facto
         await AssertNothingQueued();
     }
 
-    [Fact]
-    public async Task Terminated_is_accepted_and_records_nothing()
-    {
-        var response = await RootClient.PostAsync(
-            $"api/xapi/terminated/view/{Guid.NewGuid()}?durationSeconds=90", null, Ct);
-
-        await AssertStatus(HttpStatusCode.OK, response);
-        await AssertNothingQueued();
-    }
-
-    [Fact]
-    public async Task Team_switched_is_accepted_and_records_nothing()
-    {
-        var response = await RootClient.PostAsync(
-            $"api/xapi/switched/view/{Guid.NewGuid()}/team/{Guid.NewGuid()}", null, Ct);
-
-        await AssertStatus(HttpStatusCode.OK, response);
-        await AssertNothingQueued();
-    }
-
     /// <summary>
-    /// Both query parameters are optional strings, so a client that sends neither is accepted and the
-    /// service would be handed nulls.
+    /// The name is an optional string, so a client that omits it is accepted and the service would be
+    /// handed a null.
     /// </summary>
     [Fact]
-    public async Task Application_switched_accepts_a_request_with_neither_query_parameter()
+    public async Task Application_switched_accepts_a_request_with_no_name()
     {
         await AssertStatus(
             HttpStatusCode.OK,
@@ -83,37 +59,27 @@ public class XApiControllerTests(DatabaseFixture fixture, PlayerAppFactory facto
                 $"api/xapi/experienced/view/{Guid.NewGuid()}/application", null, Ct));
     }
 
-    /// <summary>
-    /// <c>durationSeconds</c> is a non-nullable <c>int</c> with no default, which binds to zero when
-    /// the query string omits it rather than failing the request.
-    /// </summary>
-    [Fact]
-    public async Task Terminated_accepts_a_request_with_no_duration()
-    {
-        await AssertStatus(
-            HttpStatusCode.OK,
-            await RootClient.PostAsync($"api/xapi/terminated/view/{Guid.NewGuid()}", null, Ct));
-    }
-
-    /// <summary>
-    /// A value that will not bind is answered by <c>[ApiController]</c> before the action runs, as a
-    /// <c>problem+json</c> 400.
-    /// </summary>
-    [Fact]
-    public async Task Terminated_is_a_bad_request_for_a_duration_that_is_not_a_number()
-    {
-        await AssertProblem(
-            HttpStatusCode.BadRequest,
-            await RootClient.PostAsync(
-                $"api/xapi/terminated/view/{Guid.NewGuid()}?durationSeconds=soon", null, Ct));
-    }
-
     [Fact]
     public async Task A_view_id_that_is_not_a_guid_is_a_bad_request()
     {
         await AssertProblem(
             HttpStatusCode.BadRequest,
-            await RootClient.PostAsync("api/xapi/viewed/view/last-tuesday", null, Ct));
+            await RootClient.PostAsync("api/xapi/experienced/view/last-tuesday/application", null, Ct));
+    }
+
+    /// <summary>
+    /// Entering, leaving and switching teams are recorded by the server where they happen. A route for any
+    /// of them would let a client report a visit, a duration or a team that never was.
+    /// </summary>
+    [Theory]
+    [InlineData("viewed/view/{0}")]
+    [InlineData("terminated/view/{0}?durationSeconds=90")]
+    [InlineData("switched/view/{0}/team/{0}")]
+    public async Task Activity_the_server_records_itself_has_no_route(string route)
+    {
+        await AssertStatus(
+            HttpStatusCode.NotFound,
+            await RootClient.PostAsync("api/xapi/" + string.Format(route, Guid.NewGuid()), null, Ct));
     }
 
     /// <summary>The controller carries its own [Authorize], so a request with no identity is a 401; the anonymous client is the case under test.</summary>
@@ -122,7 +88,7 @@ public class XApiControllerTests(DatabaseFixture fixture, PlayerAppFactory facto
     {
         await AssertStatus(
             HttpStatusCode.Unauthorized,
-            await Client().PostAsync($"api/xapi/viewed/view/{Guid.NewGuid()}", null, Ct));
+            await Client().PostAsync($"api/xapi/experienced/view/{Guid.NewGuid()}/application", null, Ct));
     }
 
     /// <summary>
@@ -137,111 +103,83 @@ public class XApiControllerTests(DatabaseFixture fixture, PlayerAppFactory facto
 }
 
 /// <summary>
-/// The other side of the guard: what each action does once xAPI *is* configured.
+/// The other side of the guard: who may report activity once xAPI *is* configured, and what is emitted.
 /// </summary>
 /// <remarks>
-/// <para>
 /// Not over HTTP, deliberately. <c>XApiOptions:Enabled</c> is configuration and one host serves the whole
-/// run, so turning it on for one test turns it on for every test; a second host would pin the
-/// configuration rather than the controller. The controller has no state and one dependency, so calling
-/// the actions directly against a substituted <see cref="IXApiService"/> asks exactly what is left to
-/// ask — which arguments each route hands the service, in which order and in which unit.
-/// </para>
-/// <para>
-/// The substitute is created per test instance rather than shared, which is what keeps NSubstitute's
-/// per-thread call bookkeeping from crossing between tests running in parallel.
-/// </para>
+/// run, so turning it on for one test turns it on for every test. The action is called directly instead,
+/// with a substituted <see cref="IXApiService"/> and the real authorization service.
 /// </remarks>
-public class XApiControllerEmissionTests
+public class XApiControllerEmissionTests(DatabaseFixture fixture) : ServiceTestBase(fixture)
 {
-    private static CancellationToken Ct => TestContext.Current.CancellationToken;
-
+    private readonly Guid _viewId = Guid.NewGuid();
     private readonly IXApiService _xApi = Substitute.For<IXApiService>();
 
+    /// <summary>Being on a team in the view is enough, even one that grants nothing.</summary>
     [Fact]
-    public async Task ViewViewed_emits_for_the_view_in_the_route()
+    public async Task Application_switched_emits_the_name_for_a_member_of_the_view()
     {
-        var viewId = Guid.NewGuid();
+        var caller = new ClaimsPrincipalBuilder().WithTeam(_viewId, Guid.NewGuid()).Build();
 
-        Assert.IsType<OkResult>(await Controller().ViewViewed(viewId, Ct));
+        Assert.IsType<OkResult>(await Controller(caller).ApplicationSwitched(_viewId, "Console", Ct));
 
-        await _xApi.Received(1).EmitViewViewedAsync(viewId, Ct);
+        await _xApi.Received(1).EmitApplicationSwitchedAsync(_viewId, "Console", Ct);
+    }
+
+    /// <summary>An administrator can open a view they are on no team in.</summary>
+    [Fact]
+    public async Task Application_switched_emits_for_a_caller_holding_exactly_ViewViews()
+    {
+        var caller = new ClaimsPrincipalBuilder().WithSystemPermissions(SystemPermission.ViewViews).Build();
+
+        Assert.IsType<OkResult>(await Controller(caller).ApplicationSwitched(_viewId, "Console", Ct));
+
+        await _xApi.Received(1).EmitApplicationSwitchedAsync(_viewId, "Console", Ct);
     }
 
     /// <summary>
-    /// Both query values reach the service, and in that order — they are two strings of the same type,
-    /// so nothing but a test distinguishes them from each other.
+    /// A near miss: every other system permission, and every view and team permission in another view.
     /// </summary>
     [Fact]
-    public async Task Application_switched_emits_the_name_and_the_url_it_was_given()
+    public async Task Application_switched_is_forbidden_and_emits_nothing_for_a_view_the_caller_cannot_see()
     {
-        var viewId = Guid.NewGuid();
+        var caller = new ClaimsPrincipalBuilder()
+            .WithSystemPermissions([.. Enum.GetValues<SystemPermission>().Except([SystemPermission.ViewViews])])
+            .WithTeam(
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                viewPermissions: Enum.GetValues<ViewPermission>(),
+                teamPermissions: Enum.GetValues<TeamPermission>())
+            .Build();
 
-        Assert.IsType<OkResult>(await Controller().ApplicationSwitched(
-            viewId, "Console", "https://example.test/console", Ct));
+        await Assert.ThrowsAsync<ForbiddenException>(
+            () => Controller(caller).ApplicationSwitched(_viewId, "Console", Ct));
 
-        await _xApi.Received(1).EmitApplicationSwitchedAsync(
-            viewId, "Console", "https://example.test/console", Ct);
+        await _xApi.DidNotReceive().EmitApplicationSwitchedAsync(
+            Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     /// <summary>
-    /// The controller's only transformation: the route's <c>int</c> of seconds becomes the service's
-    /// <see cref="TimeSpan"/>. Zero is what an omitted <c>durationSeconds</c> binds to, and the negative
-    /// case says the controller validates nothing — a client can report a view that ended before it
-    /// started.
-    /// </summary>
-    [Theory]
-    [InlineData(0)]
-    [InlineData(90)]
-    [InlineData(-30)]
-    public async Task View_terminated_emits_the_duration_as_seconds(int seconds)
-    {
-        var viewId = Guid.NewGuid();
-
-        Assert.IsType<OkResult>(await Controller().ViewTerminated(viewId, seconds, Ct));
-
-        await _xApi.Received(1).EmitViewTerminatedAsync(viewId, TimeSpan.FromSeconds(seconds), Ct);
-    }
-
-    /// <summary>
-    /// View first, then team. Worth its own assertion because the neighbouring
-    /// <c>EmitTeamJoinedAsync(teamId, viewId)</c> takes the same two Guids in the opposite order, so a
-    /// transposition here compiles and mislabels every statement.
-    /// </summary>
-    [Fact]
-    public async Task Team_switched_emits_the_view_before_the_team()
-    {
-        var viewId = Guid.NewGuid();
-        var teamId = Guid.NewGuid();
-
-        Assert.IsType<OkResult>(await Controller().TeamSwitched(viewId, teamId, Ct));
-
-        await _xApi.Received(1).EmitTeamSwitchedAsync(viewId, teamId, Ct);
-    }
-
-    /// <summary>
-    /// The complement of <see cref="XApiControllerTests"/>'s four routes: those assert that nothing was
+    /// The complement of <see cref="XApiControllerTests"/>'s HTTP tests: those assert that nothing was
     /// queued, which is what a caller can see, and this asserts that the service was never asked, which
     /// is what the guard is for.
     /// </summary>
     [Fact]
     public async Task Nothing_is_emitted_when_the_service_is_not_configured()
     {
-        var controller = Controller(configured: false);
+        var controller = Controller(Root, configured: false);
 
-        Assert.IsType<OkResult>(await controller.ViewViewed(Guid.NewGuid(), Ct));
-        Assert.IsType<OkResult>(await controller.ApplicationSwitched(Guid.NewGuid(), "Console", null, Ct));
-        Assert.IsType<OkResult>(await controller.ViewTerminated(Guid.NewGuid(), 90, Ct));
-        Assert.IsType<OkResult>(await controller.TeamSwitched(Guid.NewGuid(), Guid.NewGuid(), Ct));
+        Assert.IsType<OkResult>(await controller.ApplicationSwitched(_viewId, "Console", Ct));
 
-        // Every call the substitute saw was the guard itself, so no action got past it.
-        Assert.Equal(4, _xApi.ReceivedCalls().Count());
-        Assert.All(_xApi.ReceivedCalls(), x => Assert.Equal(nameof(IXApiService.IsConfigured), x.GetMethodInfo().Name));
+        // The one call the substitute saw was the guard itself, so the action did not get past it.
+        Assert.Equal(
+            nameof(IXApiService.IsConfigured),
+            Assert.Single(_xApi.ReceivedCalls()).GetMethodInfo().Name);
     }
 
-    private XApiController Controller(bool configured = true)
+    private XApiController Controller(ClaimsPrincipal caller, bool configured = true)
     {
         _xApi.IsConfigured().Returns(configured);
-        return new XApiController(_xApi);
+        return new XApiController(_xApi, HostFor(caller).Resolve<IPlayerAuthorizationService>());
     }
 }

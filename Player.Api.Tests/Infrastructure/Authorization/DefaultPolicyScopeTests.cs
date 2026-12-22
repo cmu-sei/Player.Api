@@ -64,9 +64,9 @@ public class DefaultPolicyScopeTests(DatabaseFixture fixture, PlayerAppFactory f
         var view = TestData.View();
         await Seed(view);
         var actor = await Actor().OnNewTeam(view.Id, viewPermissions: [ViewPermission.ViewView]).SeedAsync();
-        using var withoutScope = new HttpRequestMessage(HttpMethod.Post, $"api/xapi/viewed/view/{view.Id}");
+        using var withoutScope = new HttpRequestMessage(HttpMethod.Post, $"api/xapi/experienced/view/{view.Id}/application");
         withoutScope.Headers.Add(TestAuthHandler.ScopeHeader, OtherScope);
-        using var withScope = new HttpRequestMessage(HttpMethod.Post, $"api/xapi/viewed/view/{view.Id}");
+        using var withScope = new HttpRequestMessage(HttpMethod.Post, $"api/xapi/experienced/view/{view.Id}/application");
         withScope.Headers.Add(TestAuthHandler.ScopeHeader, PlayerScope);
 
         var refused = await Client(actor).SendAsync(withoutScope, Ct);

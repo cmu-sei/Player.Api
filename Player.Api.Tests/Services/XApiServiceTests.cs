@@ -4,7 +4,10 @@
 using System.Security.Claims;
 using System.Text.Json.Nodes;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Player.Api.Data.Data.Models;
+using Player.Api.Features.Users;
+using Player.Api.Infrastructure.Authorization;
 using Player.Api.Infrastructure.Options;
 using Player.Api.Services;
 using Player.Api.Tests.Support;
@@ -341,7 +344,7 @@ public class XApiServiceTests(DatabaseFixture fixture) : ServiceTestBase(fixture
         var view = TestData.View();
         await Seed(view);
 
-        await Service(Caller()).EmitApplicationSwitchedAsync(view.Id, "vm", "https://vm.test", Ct);
+        await Service(Caller()).EmitApplicationSwitchedAsync(view.Id, "vm", Ct);
 
         var queued = await Queued();
         Assert.Equal("accessed", queued.Verb);
@@ -378,7 +381,7 @@ public class XApiServiceTests(DatabaseFixture fixture) : ServiceTestBase(fixture
         var view = TestData.View();
         await Seed(view);
 
-        await Service(Caller()).EmitApplicationSwitchedAsync(view.Id, applicationName, null, Ct);
+        await Service(Caller()).EmitApplicationSwitchedAsync(view.Id, applicationName, Ct);
 
         Assert.Equal(expected, Json(await Queued())["object"]["definition"]["name"]["en-US"].GetValue<string>());
     }
@@ -393,7 +396,7 @@ public class XApiServiceTests(DatabaseFixture fixture) : ServiceTestBase(fixture
         var view = TestData.View();
         await Seed(view);
 
-        await Service(Caller()).EmitApplicationSwitchedAsync(view.Id, "Wireshark", null, Ct);
+        await Service(Caller()).EmitApplicationSwitchedAsync(view.Id, "Wireshark", Ct);
 
         var statement = Json(await Queued());
         Assert.Equal("Wireshark", statement["object"]["definition"]["name"]["en-US"].GetValue<string>());
@@ -410,7 +413,7 @@ public class XApiServiceTests(DatabaseFixture fixture) : ServiceTestBase(fixture
         var view = TestData.View();
         await Seed(view);
 
-        await Service(Caller()).EmitApplicationSwitchedAsync(view.Id, "My App/1", null, Ct);
+        await Service(Caller()).EmitApplicationSwitchedAsync(view.Id, "My App/1", Ct);
 
         Assert.Equal(
             $"{ApiUrl}/views/{view.Id}/apps/my+app%2f1",
@@ -427,28 +430,11 @@ public class XApiServiceTests(DatabaseFixture fixture) : ServiceTestBase(fixture
         var view = TestData.View();
         await Seed(view);
 
-        await Service(Caller()).EmitApplicationSwitchedAsync(view.Id, null, null, Ct);
+        await Service(Caller()).EmitApplicationSwitchedAsync(view.Id, null, Ct);
 
         var statement = Json(await Queued());
         Assert.Equal("Unknown Application", statement["object"]["definition"]["name"]["en-US"].GetValue<string>());
         Assert.Equal($"{ApiUrl}/views/{view.Id}/apps/unknown", statement["object"]["id"].GetValue<string>());
-    }
-
-    /// <summary>The statement for an application switch is the same whatever application url is passed.</summary>
-    [Fact]
-    public async Task EmitApplicationSwitched_ignores_the_application_url()
-    {
-        var view = TestData.View();
-        await Seed(view);
-        var service = Service(Caller());
-
-        await service.EmitApplicationSwitchedAsync(view.Id, "vm", "https://first.test", Ct);
-        await service.EmitApplicationSwitchedAsync(view.Id, "vm", "https://second.test", Ct);
-
-        var statements = await Db.XApiQueuedStatements.Select(x => x.StatementJson).ToListAsync(Ct);
-        Assert.Equal(2, statements.Count);
-        Assert.Single(statements.Distinct());
-        Assert.DoesNotContain("first.test", statements[0]);
     }
 
     /// <summary>
@@ -457,7 +443,7 @@ public class XApiServiceTests(DatabaseFixture fixture) : ServiceTestBase(fixture
     [Fact]
     public async Task EmitApplicationSwitched_queues_a_statement_for_a_view_that_does_not_exist()
     {
-        await Service(Caller()).EmitApplicationSwitchedAsync(Guid.NewGuid(), "vm", null, Ct);
+        await Service(Caller()).EmitApplicationSwitchedAsync(Guid.NewGuid(), "vm", Ct);
 
         Assert.Equal("accessed", (await Queued()).Verb);
     }
@@ -471,7 +457,7 @@ public class XApiServiceTests(DatabaseFixture fixture) : ServiceTestBase(fixture
         var team = TestData.Team(view.Id, "Blue Team");
         await Seed(view, team);
 
-        await Service(Caller()).EmitTeamJoinedAsync(team.Id, view.Id, Ct);
+        await Service(Caller()).EmitTeamJoinedAsync(team.Id, view.Id, Guid.NewGuid(), Ct);
 
         var queued = await Queued();
         Assert.Equal("attended", queued.Verb);
@@ -495,7 +481,7 @@ public class XApiServiceTests(DatabaseFixture fixture) : ServiceTestBase(fixture
         var view = TestData.View();
         await Seed(view);
 
-        await Service(Caller()).EmitTeamJoinedAsync(Guid.NewGuid(), view.Id, Ct);
+        await Service(Caller()).EmitTeamJoinedAsync(Guid.NewGuid(), view.Id, Guid.NewGuid(), Ct);
 
         Assert.Empty(await Db.XApiQueuedStatements.ToListAsync(Ct));
     }
@@ -511,7 +497,7 @@ public class XApiServiceTests(DatabaseFixture fixture) : ServiceTestBase(fixture
         var team = TestData.Team(view.Id);
         await Seed(view, team);
 
-        await Service(Caller()).EmitTeamJoinedAsync(team.Id, view.Id, Ct);
+        await Service(Caller()).EmitTeamJoinedAsync(team.Id, view.Id, Guid.NewGuid(), Ct);
 
         var statement = Json(await Queued());
         Assert.Equal(team.Id.ToString(), TeamExtension(statement));
@@ -534,9 +520,48 @@ public class XApiServiceTests(DatabaseFixture fixture) : ServiceTestBase(fixture
         var team = TestData.Team(other.Id);
         await Seed(view, other, team);
 
-        await Service(Caller()).EmitTeamJoinedAsync(team.Id, view.Id, Ct);
+        await Service(Caller()).EmitTeamJoinedAsync(team.Id, view.Id, Guid.NewGuid(), Ct);
 
         Assert.Equal(view.Id, (await Queued()).ViewId);
+    }
+
+    /// <summary>
+    /// An administrator who adds someone to a team has not attended it: the statement is about the user who
+    /// was added. Through the real handler, because it is the handler that knows both users.
+    /// </summary>
+    [Fact]
+    public async Task Adding_another_user_to_a_team_names_the_added_user_as_the_actor()
+    {
+        var view = TestData.View();
+        var team = TestData.Team(view.Id);
+        var admin = TestData.User(name: "Admin");
+        var added = TestData.User(name: "Ada Lovelace");
+        await Seed(view, team, admin, added);
+        var caller = new ClaimsPrincipalBuilder()
+            .WithUserId(admin.Id)
+            .WithSystemPermissions(SystemPermission.ManageViews)
+            .WithClaim("iss", Issuer)
+            .Build();
+        var xApi = Service(caller);
+        var host = HostFor(caller);
+        var handler = new AddToTeam.Handler(
+            NullLogger<AddToTeam>.Instance,
+            host.Resolve<IIdentityResolver>(),
+            host.Resolve<IUserClaimsService>(),
+            host.Resolve<IPlayerAuthorizationService>(),
+            Db,
+            xApi);
+
+        await handler.Handle(new AddToTeam.Command { TeamId = team.Id, UserId = added.Id }, Ct);
+
+        var statement = Json(await Queued());
+        Assert.Equal("attended", statement["verb"]["display"]["en-US"].GetValue<string>());
+        Assert.Equal("Ada Lovelace", statement["actor"]["name"].GetValue<string>());
+        Assert.Equal(added.Id.ToString(), statement["actor"]["account"]["name"].GetValue<string>());
+        Assert.Equal($"{Issuer}/", HomePage(statement));
+
+        var member = Assert.Single(statement["context"]["team"]["member"].AsArray());
+        Assert.Equal(added.Id.ToString(), member["account"]["name"].GetValue<string>());
     }
 
     // ---- Switching teams --------------------------------------------------------------------------
@@ -638,6 +663,18 @@ public class XApiServiceTests(DatabaseFixture fixture) : ServiceTestBase(fixture
         Assert.Equal("PT1H30M", statement["result"]["duration"].GetValue<string>());
     }
 
+    /// <summary>The hub measures to the tick, which is finer than xAPI keeps.</summary>
+    [Fact]
+    public async Task EmitViewTerminated_rounds_the_duration_to_whole_seconds()
+    {
+        var view = TestData.View();
+        await Seed(view);
+
+        await Service(Caller()).EmitViewTerminatedAsync(view.Id, TimeSpan.FromSeconds(89.7654321), Ct);
+
+        Assert.Equal("PT1M30S", Json(await Queued())["result"]["duration"].GetValue<string>());
+    }
+
     /// <summary>
     /// Unlike <c>EmitViewViewed</c>, the view is not looked up — which is what makes this usable from
     /// the path that reports a session ending after the view row is gone.
@@ -728,8 +765,8 @@ public class XApiServiceTests(DatabaseFixture fixture) : ServiceTestBase(fixture
     private static async Task EmitEverything(IXApiService service, Guid viewId, Guid teamId)
     {
         await service.EmitViewViewedAsync(viewId, Ct);
-        await service.EmitApplicationSwitchedAsync(viewId, "vm", "https://vm.test", Ct);
-        await service.EmitTeamJoinedAsync(teamId, viewId, Ct);
+        await service.EmitApplicationSwitchedAsync(viewId, "vm", Ct);
+        await service.EmitTeamJoinedAsync(teamId, viewId, Guid.NewGuid(), Ct);
         await service.EmitTeamSwitchedAsync(viewId, teamId, Ct);
         await service.EmitViewTerminatedAsync(viewId, TimeSpan.FromMinutes(1), Ct);
     }
