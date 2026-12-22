@@ -363,6 +363,26 @@ public class ViewHubTests
             _viewId, Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>());
     }
 
+    /// <summary>The visit ends when the user goes, not when the hub has finished clearing up after them.</summary>
+    [Fact]
+    public async Task Time_spent_removing_presence_is_not_part_of_the_visit()
+    {
+        JoinReturns();
+        await Hub().Join(_viewId.ToString());
+        _harness.Items["presenceId"] = Guid.NewGuid();
+        _presence.RemoveConnectionFromView(Arg.Any<Guid>(), Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(async _ =>
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+                return (Guid?)null;
+            });
+
+        await Hub().OnDisconnectedAsync(null);
+
+        await _xApi.Received(1).EmitViewTerminatedAsync(
+            _viewId, Arg.Is<TimeSpan>(x => x < TimeSpan.FromSeconds(2)), Arg.Any<CancellationToken>());
+    }
+
     [Fact]
     public async Task A_disconnect_completes_even_when_xapi_fails()
     {

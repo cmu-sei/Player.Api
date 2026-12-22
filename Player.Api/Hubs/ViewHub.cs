@@ -114,24 +114,26 @@ namespace Player.Api.Hubs
 
         public async Task Leave(string idString)
         {
+            var endedAt = Stopwatch.GetTimestamp();
             await RemovePresence();
 
             // A connection is only ever in a group named by a valid id, so there is nothing to leave otherwise.
             if (Guid.TryParse(idString, out var id))
             {
                 await Groups.RemoveFromGroupAsync(Context.ConnectionId, id.ToString());
-                await EmitViewTerminated(id);
+                await EmitViewTerminated(id, endedAt);
             }
         }
 
         public override async Task OnDisconnectedAsync(Exception ex)
         {
+            var endedAt = Stopwatch.GetTimestamp();
             await RemovePresence();
 
             // A closed tab never calls Leave, so any view still open on this connection ends here.
             foreach (var viewId in GetViewStartTimes().Keys)
             {
-                await EmitViewTerminated(viewId);
+                await EmitViewTerminated(viewId, endedAt);
             }
 
             await base.OnDisconnectedAsync(ex);
@@ -158,17 +160,17 @@ namespace Player.Api.Hubs
         }
 
         /// <summary>
-        /// Emits the xAPI terminated statement for a view this connection joined, with the time since it
-        /// joined. Does nothing for a view it did not join, or has already left.
+        /// Emits the xAPI terminated statement for a view this connection joined, with the time from
+        /// joining until <paramref name="endedAt"/>. Does nothing for a view it did not join, or has already left.
         /// </summary>
-        private async Task EmitViewTerminated(Guid viewId)
+        private async Task EmitViewTerminated(Guid viewId, long endedAt)
         {
             if (!GetViewStartTimes().TryRemove(viewId, out var startedAt))
                 return;
 
             try
             {
-                await _xApiService.EmitViewTerminatedAsync(viewId, Stopwatch.GetElapsedTime(startedAt), _ct);
+                await _xApiService.EmitViewTerminatedAsync(viewId, Stopwatch.GetElapsedTime(startedAt, endedAt), _ct);
             }
             catch (Exception ex)
             {
