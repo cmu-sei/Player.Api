@@ -267,6 +267,80 @@ public class ViewHubTests
     }
 
     /// <summary>
+    /// The visit's length is measured here rather than taken from the client, which could claim any.
+    /// </summary>
+    [Fact]
+    public async Task Leave_emits_the_xapi_view_terminated_statement_with_the_time_since_the_join()
+    {
+        JoinReturns();
+        await Hub().Join(_viewId.ToString());
+        await Task.Delay(20, TestContext.Current.CancellationToken);
+
+        await Hub().Leave(_viewId.ToString());
+
+        await _xApi.Received(1).EmitViewTerminatedAsync(
+            _viewId,
+            Arg.Is<TimeSpan>(x => x >= TimeSpan.FromMilliseconds(15) && x < TimeSpan.FromMinutes(1)),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task A_dropped_connection_emits_the_xapi_view_terminated_statement()
+    {
+        JoinReturns();
+        await Hub().Join(_viewId.ToString());
+
+        await Hub().OnDisconnectedAsync(new IOException("connection reset"));
+
+        await _xApi.Received(1).EmitViewTerminatedAsync(
+            _viewId, Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>Leaving and then closing the connection is one visit, so it ends once.</summary>
+    [Fact]
+    public async Task Leaving_then_disconnecting_emits_one_view_terminated_statement()
+    {
+        JoinReturns();
+        await Hub().Join(_viewId.ToString());
+
+        await Hub().Leave(_viewId.ToString());
+        await Hub().OnDisconnectedAsync(null);
+
+        await _xApi.Received(1).EmitViewTerminatedAsync(
+            Arg.Any<Guid>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>A view the caller was refused, or never asked to join, was not visited and so does not end.</summary>
+    [Fact]
+    public async Task Leaving_a_view_that_was_not_joined_emits_no_view_terminated_statement()
+    {
+        var refused = Message(_viewId, "Failed to join View notifications.");
+        refused.WasSuccess = false;
+        _notifications.JoinView(_viewId, Arg.Any<CancellationToken>()).Returns(refused);
+        await Hub().Join(_viewId.ToString());
+
+        await Hub().Leave(_viewId.ToString());
+        await Hub().OnDisconnectedAsync(null);
+
+        await _xApi.DidNotReceive().EmitViewTerminatedAsync(
+            Arg.Any<Guid>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task A_disconnect_completes_even_when_xapi_fails()
+    {
+        JoinReturns();
+        _xApi.EmitViewTerminatedAsync(Arg.Any<Guid>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new InvalidOperationException("the lrs is down"));
+        await Hub().Join(_viewId.ToString());
+
+        await Hub().OnDisconnectedAsync(null);
+
+        await _xApi.Received(1).EmitViewTerminatedAsync(
+            _viewId, Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>
     /// Presence updates are pushed per team group, so a caller has to join one group per team it may see. The
     /// service decides which those are; the hub only joins what it is given.
     /// </summary>

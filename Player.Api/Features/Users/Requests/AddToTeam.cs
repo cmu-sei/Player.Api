@@ -112,8 +112,8 @@ public class AddToTeam
             await db.SaveChangesAsync(cancellationToken);
             await claimsService.RefreshClaims(request.UserId);
 
-            // Emit xAPI TeamJoined statement
-            await xApiService.EmitTeamJoinedAsync(request.TeamId, team.ViewId, cancellationToken);
+            // Emit xAPI TeamJoined statement for the user who was added, not the caller who added them
+            await xApiService.EmitTeamJoinedAsync(request.TeamId, team.ViewId, request.UserId, cancellationToken);
 
             logger.LogWarning($"User {request.UserId} added to team {request.TeamId} by {identityResolver.GetId()}");
         }

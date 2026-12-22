@@ -23,8 +23,14 @@ public interface IXApiService
 {
     bool IsConfigured();
     Task EmitViewViewedAsync(Guid viewId, CancellationToken ct = default);
-    Task EmitApplicationSwitchedAsync(Guid viewId, string applicationName, string applicationUrl, CancellationToken ct = default);
-    Task EmitTeamJoinedAsync(Guid teamId, Guid viewId, CancellationToken ct = default);
+    Task EmitApplicationSwitchedAsync(Guid viewId, string applicationName, CancellationToken ct = default);
+
+    /// <summary>
+    /// Records that <paramref name="userId"/> joined the team. That user is the actor, not the caller,
+    /// who is usually an administrator adding someone else.
+    /// </summary>
+    Task EmitTeamJoinedAsync(Guid teamId, Guid viewId, Guid userId, CancellationToken ct = default);
+
     Task EmitTeamSwitchedAsync(Guid viewId, Guid teamId, CancellationToken ct = default);
     Task EmitViewTerminatedAsync(Guid viewId, TimeSpan duration, CancellationToken ct = default);
 }
@@ -57,10 +63,19 @@ public class XApiService : IXApiService
         if (_agent != null || !IsConfigured())
             return;
 
-        var account = new AgentAccount
-        {
-            Name = _user.Identities.First().Claims.First(c => c.Type == "sub")?.Value
-        };
+        _agent = await BuildAgentAsync(
+            _user.Identities.First().Claims.First(c => c.Type == "sub").Value,
+            _user.GetId(),
+            ct);
+    }
+
+    /// <summary>
+    /// The agent for any user of this deployment. The account home page comes from the configuration or the
+    /// caller's token either way, because every user signs in through the same identity provider.
+    /// </summary>
+    private async Task<Agent> BuildAgentAsync(string subject, Guid userId, CancellationToken ct)
+    {
+        var account = new AgentAccount { Name = subject };
 
         var iss = _user.Identities.First().Claims.First(c => c.Type == "iss")?.Value;
         if (!string.IsNullOrWhiteSpace(_xApiOptions.IssuerUrl))
@@ -76,12 +91,11 @@ public class XApiService : IXApiService
             account.HomePage = new Uri("http://" + iss);
         }
 
-        var userId = _user.GetId();
         var user = await _context.Users
             .Where(u => u.Id == userId)
             .FirstOrDefaultAsync(ct);
 
-        _agent = new Agent
+        return new Agent
         {
             Name = user?.Name ?? "Unknown User",
             Account = account
@@ -93,7 +107,7 @@ public class XApiService : IXApiService
         return _xApiOptions.Enabled && !string.IsNullOrWhiteSpace(_xApiOptions.Username);
     }
 
-    private Context BuildContext(Guid viewId, TeamEntity team = null)
+    private Context BuildContext(Guid viewId, Agent actor, TeamEntity team = null)
     {
         var context = new Context
         {
@@ -125,7 +139,7 @@ public class XApiService : IXApiService
                     HomePage = new Uri(_xApiOptions.UiUrl),
                     Name = team.Id.ToString()
                 },
-                Member = new List<Agent> { _agent }
+                Member = new List<Agent> { actor }
             };
             context.Team = group;
 
@@ -188,7 +202,7 @@ public class XApiService : IXApiService
                 Actor = _agent,
                 Verb = verb,
                 Target = activity,
-                Context = BuildContext(viewId, team)
+                Context = BuildContext(viewId, _agent, team)
             };
 
             await _queueService.EnqueueAsync(new XApiQueuedStatementEntity
@@ -207,7 +221,7 @@ public class XApiService : IXApiService
         }
     }
 
-    public async Task EmitApplicationSwitchedAsync(Guid viewId, string applicationName, string applicationUrl, CancellationToken ct = default)
+    public async Task EmitApplicationSwitchedAsync(Guid viewId, string applicationName, CancellationToken ct = default)
     {
         if (!IsConfigured()) return;
 
@@ -251,7 +265,7 @@ public class XApiService : IXApiService
             activity.Definition.Name = new LanguageMap();
             activity.Definition.Name.Add("en-US", displayName);
 
-            var contextObj = BuildContext(viewId, team);
+            var contextObj = BuildContext(viewId, _agent, team);
 
             // Add parent context activity (the View)
             var parentActivity = new Activity { Id = $"{_xApiOptions.ApiUrl}/views/{viewId}" };
@@ -285,20 +299,21 @@ public class XApiService : IXApiService
         }
     }
 
-    public async Task EmitTeamJoinedAsync(Guid teamId, Guid viewId, CancellationToken ct = default)
+    public async Task EmitTeamJoinedAsync(Guid teamId, Guid viewId, Guid userId, CancellationToken ct = default)
     {
         if (!IsConfigured()) return;
 
         try
         {
-            await EnsureAgentInitializedAsync(ct);
-
             var team = await _context.Teams.FindAsync(new object[] { teamId }, ct);
             if (team == null)
             {
                 _logger.LogWarning("Cannot emit TeamJoined: Team {TeamId} not found", teamId);
                 return;
             }
+
+            // The user who joined, who is not the caller when an administrator adds them.
+            var actor = await BuildAgentAsync(userId.ToString(), userId, ct);
 
             var verb = new Verb { Id = new Uri("http://adlnet.gov/expapi/verbs/attended") };
             verb.Display = new LanguageMap();
@@ -314,10 +329,10 @@ public class XApiService : IXApiService
 
             var statement = new Statement
             {
-                Actor = _agent,
+                Actor = actor,
                 Verb = verb,
                 Target = activity,
-                Context = BuildContext(viewId, team)
+                Context = BuildContext(viewId, actor, team)
             };
 
             await _queueService.EnqueueAsync(new XApiQueuedStatementEntity
@@ -328,7 +343,7 @@ public class XApiService : IXApiService
                 ViewId = viewId
             }, ct);
 
-            _logger.LogInformation("Queued TeamJoined statement for Team {TeamId}, View {ViewId}", teamId, viewId);
+            _logger.LogInformation("Queued TeamJoined statement for Team {TeamId}, View {ViewId}, User {UserId}", teamId, viewId, userId);
         }
         catch (Exception ex)
         {
@@ -369,9 +384,10 @@ public class XApiService : IXApiService
                 Target = activity,
                 Result = new Result
                 {
-                    Duration = duration
+                    // Whole seconds: xAPI does not keep more than hundredths, and none of these are that exact.
+                    Duration = TimeSpan.FromSeconds(Math.Round(duration.TotalSeconds))
                 },
-                Context = BuildContext(viewId, team)
+                Context = BuildContext(viewId, _agent, team)
             };
 
             await _queueService.EnqueueAsync(new XApiQueuedStatementEntity
@@ -417,7 +433,7 @@ public class XApiService : IXApiService
             activity.Definition.Name = new LanguageMap();
             activity.Definition.Name.Add("en-US", team.Name ?? "Unnamed Team");
 
-            var contextObj = BuildContext(viewId, team);
+            var contextObj = BuildContext(viewId, _agent, team);
 
             // Add parent context activity (the View)
             var parentActivity = new Activity { Id = $"{_xApiOptions.ApiUrl}/views/{viewId}" };

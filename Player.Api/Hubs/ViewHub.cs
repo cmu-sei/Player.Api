@@ -2,7 +2,9 @@
 // Released under a MIT (SEI)-style license. See LICENSE.md in the project root for license information.
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using Microsoft.AspNetCore.Authorization;
 using Player.Api.ViewModels;
 using Microsoft.AspNetCore.SignalR;
@@ -17,6 +19,8 @@ namespace Player.Api.Hubs
     [Authorize(AuthenticationSchemes = "Bearer")]
     public class ViewHub : Hub
     {
+        private const string ViewStartTimesKey = "viewStartTimes";
+
         private readonly INotificationService _notificationService;
         private readonly CancellationToken _ct;
         private readonly IPresenceService _presenceService;
@@ -65,6 +69,10 @@ namespace Player.Api.Hubs
             {
                 _logger.LogWarning(ex, "Failed to register presence for View {ViewId}", id);
             }
+
+            // Kept on the connection so that leaving can report how long the view was open. A repeated Join
+            // keeps the first time.
+            GetViewStartTimes().TryAdd(id, Stopwatch.GetTimestamp());
 
             try
             {
@@ -119,6 +127,7 @@ namespace Player.Api.Hubs
             if (Guid.TryParse(idString, out var id))
             {
                 await Groups.RemoveFromGroupAsync(Context.ConnectionId, id.ToString());
+                await EmitViewTerminated(id);
             }
         }
 
@@ -133,7 +142,46 @@ namespace Player.Api.Hubs
                 Context.Items.Remove("presenceId");
             }
 
+            // A closed tab never calls Leave, so any view still open on this connection ends here.
+            foreach (var viewId in GetViewStartTimes().Keys)
+            {
+                await EmitViewTerminated(viewId);
+            }
+
             await base.OnDisconnectedAsync(ex);
+        }
+
+        /// <summary>
+        /// Emits the xAPI terminated statement for a view this connection joined, with the time since it
+        /// joined. Does nothing for a view it did not join, or has already left.
+        /// </summary>
+        private async Task EmitViewTerminated(Guid viewId)
+        {
+            if (!GetViewStartTimes().TryRemove(viewId, out var startedAt))
+                return;
+
+            try
+            {
+                await _xApiService.EmitViewTerminatedAsync(viewId, Stopwatch.GetElapsedTime(startedAt), _ct);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to emit xAPI view terminated statement for View {ViewId}", viewId);
+            }
+        }
+
+        /// <summary>When this connection joined each view it is in, as <see cref="Stopwatch"/> timestamps.</summary>
+        private ConcurrentDictionary<Guid, long> GetViewStartTimes()
+        {
+            if (Context.Items.TryGetValue(ViewStartTimesKey, out var value) &&
+                value is ConcurrentDictionary<Guid, long> startTimes)
+            {
+                return startTimes;
+            }
+
+            startTimes = new ConcurrentDictionary<Guid, long>();
+            Context.Items[ViewStartTimesKey] = startTimes;
+            return startTimes;
         }
 
         // return user statuses for accessible teams and subscribe to updates
