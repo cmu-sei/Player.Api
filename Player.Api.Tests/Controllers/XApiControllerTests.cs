@@ -2,9 +2,13 @@
 // Released under a MIT (SEI)-style license. See LICENSE.md in the project root for license information.
 
 using System.Net;
+using System.Security.Claims;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Player.Api.Controllers;
+using Player.Api.Data.Data.Models;
+using Player.Api.Infrastructure.Authorization;
+using Player.Api.Infrastructure.Exceptions;
 using Player.Api.Services;
 using Player.Api.Tests.Support;
 
@@ -99,37 +103,60 @@ public class XApiControllerTests(DatabaseFixture fixture, PlayerAppFactory facto
 }
 
 /// <summary>
-/// The other side of the guard: what the action does once xAPI *is* configured.
+/// The other side of the guard: who may report activity once xAPI *is* configured, and what is emitted.
 /// </summary>
 /// <remarks>
-/// <para>
 /// Not over HTTP, deliberately. <c>XApiOptions:Enabled</c> is configuration and one host serves the whole
-/// run, so turning it on for one test turns it on for every test; a second host would pin the
-/// configuration rather than the controller. The controller has no state and one dependency, so calling
-/// the action directly against a substituted <see cref="IXApiService"/> asks exactly what is left to
-/// ask — which arguments the route hands the service.
-/// </para>
-/// <para>
-/// The substitute is created per test instance rather than shared, which is what keeps NSubstitute's
-/// per-thread call bookkeeping from crossing between tests running in parallel.
-/// </para>
+/// run, so turning it on for one test turns it on for every test. The action is called directly instead,
+/// with a substituted <see cref="IXApiService"/> and the real authorization service.
 /// </remarks>
-public class XApiControllerEmissionTests
+public class XApiControllerEmissionTests(DatabaseFixture fixture) : ServiceTestBase(fixture)
 {
-    private static CancellationToken Ct => TestContext.Current.CancellationToken;
-
+    private readonly Guid _viewId = Guid.NewGuid();
     private readonly IXApiService _xApi = Substitute.For<IXApiService>();
 
+    /// <summary>Being on a team in the view is enough, even one that grants nothing.</summary>
     [Fact]
-    public async Task Application_switched_emits_the_name_it_was_given()
+    public async Task Application_switched_emits_the_name_for_a_member_of_the_view()
     {
-        var viewId = Guid.NewGuid();
+        var caller = new ClaimsPrincipalBuilder().WithTeam(_viewId, Guid.NewGuid()).Build();
 
-        Assert.IsType<OkResult>(await Controller().ApplicationSwitched(
-            viewId, "Console", Ct));
+        Assert.IsType<OkResult>(await Controller(caller).ApplicationSwitched(_viewId, "Console", Ct));
 
-        await _xApi.Received(1).EmitApplicationSwitchedAsync(
-            viewId, "Console", Ct);
+        await _xApi.Received(1).EmitApplicationSwitchedAsync(_viewId, "Console", Ct);
+    }
+
+    /// <summary>An administrator can open a view they are on no team in.</summary>
+    [Fact]
+    public async Task Application_switched_emits_for_a_caller_holding_exactly_ViewViews()
+    {
+        var caller = new ClaimsPrincipalBuilder().WithSystemPermissions(SystemPermission.ViewViews).Build();
+
+        Assert.IsType<OkResult>(await Controller(caller).ApplicationSwitched(_viewId, "Console", Ct));
+
+        await _xApi.Received(1).EmitApplicationSwitchedAsync(_viewId, "Console", Ct);
+    }
+
+    /// <summary>
+    /// A near miss: every other system permission, and every view and team permission in another view.
+    /// </summary>
+    [Fact]
+    public async Task Application_switched_is_forbidden_and_emits_nothing_for_a_view_the_caller_cannot_see()
+    {
+        var caller = new ClaimsPrincipalBuilder()
+            .WithSystemPermissions([.. Enum.GetValues<SystemPermission>().Except([SystemPermission.ViewViews])])
+            .WithTeam(
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                viewPermissions: Enum.GetValues<ViewPermission>(),
+                teamPermissions: Enum.GetValues<TeamPermission>())
+            .Build();
+
+        await Assert.ThrowsAsync<ForbiddenException>(
+            () => Controller(caller).ApplicationSwitched(_viewId, "Console", Ct));
+
+        await _xApi.DidNotReceive().EmitApplicationSwitchedAsync(
+            Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
     }
 
     /// <summary>
@@ -140,9 +167,9 @@ public class XApiControllerEmissionTests
     [Fact]
     public async Task Nothing_is_emitted_when_the_service_is_not_configured()
     {
-        var controller = Controller(configured: false);
+        var controller = Controller(Root, configured: false);
 
-        Assert.IsType<OkResult>(await controller.ApplicationSwitched(Guid.NewGuid(), "Console", Ct));
+        Assert.IsType<OkResult>(await controller.ApplicationSwitched(_viewId, "Console", Ct));
 
         // The one call the substitute saw was the guard itself, so the action did not get past it.
         Assert.Equal(
@@ -150,9 +177,9 @@ public class XApiControllerEmissionTests
             Assert.Single(_xApi.ReceivedCalls()).GetMethodInfo().Name);
     }
 
-    private XApiController Controller(bool configured = true)
+    private XApiController Controller(ClaimsPrincipal caller, bool configured = true)
     {
         _xApi.IsConfigured().Returns(configured);
-        return new XApiController(_xApi);
+        return new XApiController(_xApi, HostFor(caller).Resolve<IPlayerAuthorizationService>());
     }
 }
