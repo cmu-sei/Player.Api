@@ -114,14 +114,7 @@ namespace Player.Api.Hubs
 
         public async Task Leave(string idString)
         {
-            // remove connection from presence service
-            var presenceId = Context.Items["presenceId"];
-
-            if (presenceId != null)
-            {
-                await _presenceService.RemoveConnectionFromView((Guid)presenceId, Context.User.GetId(), Context.ConnectionId, _ct);
-                Context.Items.Remove("presenceId");
-            }
+            await RemovePresence();
 
             // A connection is only ever in a group named by a valid id, so there is nothing to leave otherwise.
             if (Guid.TryParse(idString, out var id))
@@ -133,14 +126,7 @@ namespace Player.Api.Hubs
 
         public override async Task OnDisconnectedAsync(Exception ex)
         {
-            // remove connection from presence service
-            var presenceId = Context.Items["presenceId"];
-
-            if (presenceId != null)
-            {
-                await _presenceService.RemoveConnectionFromView((Guid)presenceId, Context.User.GetId(), Context.ConnectionId, _ct);
-                Context.Items.Remove("presenceId");
-            }
+            await RemovePresence();
 
             // A closed tab never calls Leave, so any view still open on this connection ends here.
             foreach (var viewId in GetViewStartTimes().Keys)
@@ -149,6 +135,26 @@ namespace Player.Api.Hubs
             }
 
             await base.OnDisconnectedAsync(ex);
+        }
+
+        /// <summary>
+        /// Removes this connection from the presence service. A failure is logged rather than thrown, so that
+        /// the caller still leaves the view and its end is still recorded.
+        /// </summary>
+        private async Task RemovePresence()
+        {
+            if (Context.Items["presenceId"] is not Guid presenceId)
+                return;
+
+            try
+            {
+                await _presenceService.RemoveConnectionFromView(presenceId, Context.User.GetId(), Context.ConnectionId, _ct);
+                Context.Items.Remove("presenceId");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to remove presence {PresenceId}", presenceId);
+            }
         }
 
         /// <summary>

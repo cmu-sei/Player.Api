@@ -296,6 +296,23 @@ public class ViewHubTests
             _viewId, Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>());
     }
 
+    /// <summary>A client that joins again on the same connection is still in the same visit.</summary>
+    [Fact]
+    public async Task A_repeated_join_keeps_the_time_of_the_first()
+    {
+        JoinReturns();
+        await Hub().Join(_viewId.ToString());
+        await Task.Delay(60, TestContext.Current.CancellationToken);
+        await Hub().Join(_viewId.ToString());
+
+        await Hub().Leave(_viewId.ToString());
+
+        await _xApi.Received(1).EmitViewTerminatedAsync(
+            _viewId,
+            Arg.Is<TimeSpan>(x => x >= TimeSpan.FromMilliseconds(50)),
+            Arg.Any<CancellationToken>());
+    }
+
     /// <summary>Leaving and then closing the connection is one visit, so it ends once.</summary>
     [Fact]
     public async Task Leaving_then_disconnecting_emits_one_view_terminated_statement()
@@ -324,6 +341,26 @@ public class ViewHubTests
 
         await _xApi.DidNotReceive().EmitViewTerminatedAsync(
             Arg.Any<Guid>(), Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>Presence and xAPI are separate records of the visit, so losing one does not lose the other.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_view_terminated_statement_is_emitted_even_when_removing_presence_fails(bool leaves)
+    {
+        JoinReturns();
+        await Hub().Join(_viewId.ToString());
+        _harness.Items["presenceId"] = Guid.NewGuid();
+        _presence.RemoveConnectionFromView(Arg.Any<Guid>(), Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new InvalidOperationException("no primary team"));
+
+        await (leaves ? Hub().Leave(_viewId.ToString()) : Hub().OnDisconnectedAsync(null));
+
+        await _presence.Received(1).RemoveConnectionFromView(
+            Arg.Any<Guid>(), Arg.Any<Guid>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await _xApi.Received(1).EmitViewTerminatedAsync(
+            _viewId, Arg.Any<TimeSpan>(), Arg.Any<CancellationToken>());
     }
 
     [Fact]
